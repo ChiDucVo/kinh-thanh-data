@@ -101,19 +101,24 @@ createApp({
         chapterQuizCount() {
             return this.allBookQuestions.filter(q => String(q.chapter) === String(this.selectedChapter)).length;
         },
-        showAnswersAndNotes() {
-            return this.quizSubmitted || this.quizStudyMode;
+        answeredCount() {
+            return Object.keys(this.userAnswers).length;
         },
         quizScore() {
             const total = this.currentQuiz.length;
             let correct = 0;
+            let answered = 0;
             let attentionCount = 0;
             this.currentQuiz.forEach((q, idx) => {
-                if (this.userAnswers[idx] === q.correctIndex) correct++;
+                if (this.userAnswers[idx] !== undefined) {
+                    answered++;
+                    if (this.userAnswers[idx] === q.correctIndex) correct++;
+                }
                 if (q.note) attentionCount++;
             });
             const percentage = total > 0 ? Math.round((correct / total) * 100) : 0;
-            return { correct, total, percentage, attentionCount };
+            const livePercentage = answered > 0 ? Math.round((correct / answered) * 100) : 0;
+            return { correct, answered, total, percentage, livePercentage, attentionCount };
         }
     },
     mounted() {
@@ -450,53 +455,57 @@ createApp({
             this.quizValidationError = '';
         },
 
+        isQuestionAnswered(qIndex) {
+            return this.userAnswers[qIndex] !== undefined;
+        },
+
+        showQuestionFeedback(qIndex) {
+            return this.quizStudyMode || this.isQuestionAnswered(qIndex);
+        },
+
         selectQuizOption(qIndex, optIndex) {
-            if (this.quizSubmitted) return;
+            if (this.quizStudyMode || this.isQuestionAnswered(qIndex)) return;
             this.userAnswers[qIndex] = optIndex;
-            if (this.quizValidationError && Object.keys(this.userAnswers).length === this.currentQuiz.length) {
-                this.quizValidationError = '';
+            this.quizValidationError = '';
+            if (this.answeredCount === this.currentQuiz.length) {
+                this.quizSubmitted = true;
             }
         },
 
         getOptionClasses(qIndex, optIndex, correctIndex) {
             const isSelected = this.userAnswers[qIndex] === optIndex;
-            if (!this.showAnswersAndNotes) {
-                return isSelected ? 'quiz-opt-selected' : '';
+            const revealed = this.showQuestionFeedback(qIndex);
+            const classes = [];
+
+            if (this.quizStudyMode || this.isQuestionAnswered(qIndex)) {
+                classes.push('quiz-option-locked');
             }
+
+            if (!revealed) {
+                if (isSelected) classes.push('quiz-opt-selected');
+                return classes;
+            }
+
             if (optIndex === correctIndex) {
-                return 'quiz-opt-correct';
+                classes.push('quiz-opt-correct');
+            } else if (isSelected && optIndex !== correctIndex) {
+                classes.push('quiz-opt-wrong');
+            } else {
+                classes.push('quiz-opt-muted');
             }
-            if (isSelected && optIndex !== correctIndex) {
-                return 'quiz-opt-wrong';
-            }
-            return 'quiz-opt-muted';
+            return classes;
         },
 
-        submitQuiz() {
-            const unanswered = [];
-            this.currentQuiz.forEach((q, idx) => {
-                if (this.userAnswers[idx] === undefined) {
-                    unanswered.push({ idx, label: q.number || (idx + 1) });
-                }
-            });
+        scrollToNextUnanswered() {
+            const nextIdx = this.currentQuiz.findIndex((_, idx) => !this.isQuestionAnswered(idx));
+            if (nextIdx === -1) return;
+            const target = document.getElementById(`quiz-q-${nextIdx}`);
+            if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        },
 
-            if (unanswered.length > 0) {
-                const previewLabels = unanswered.slice(0, 5).map(u => u.label).join(', ');
-                const suffix = unanswered.length > 5 ? '...' : '';
-                this.quizValidationError = `Bạn còn ${unanswered.length} câu chưa chọn đáp án (Câu ${previewLabels}${suffix}).`;
-                this.$nextTick(() => {
-                    const target = document.getElementById(`quiz-q-${unanswered[0].idx}`);
-                    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                });
-                return;
-            }
-
-            this.quizValidationError = '';
-            this.quizSubmitted = true;
-            this.$nextTick(() => {
-                const banner = document.getElementById('quiz-score-banner');
-                if (banner) banner.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            });
+        scrollToScoreBanner() {
+            const banner = document.getElementById('quiz-score-banner');
+            if (banner) banner.scrollIntoView({ behavior: 'smooth', block: 'start' });
         },
 
         resetQuiz() {

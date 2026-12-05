@@ -219,14 +219,21 @@
 
                 <!-- Danh sách câu hỏi -->
                 <div v-else-if="currentQuiz && currentQuiz.length > 0">
-                    <!-- Tổng kết điểm sau khi nộp bài -->
-                    <div v-if="quizSubmitted" id="quiz-score-banner" class="card quiz-score-card" :class="quizScore.percentage >= 80 ? 'score-high' : (quizScore.percentage >= 50 ? 'score-mid' : 'score-low')">
+                    <!-- Bảng tiến độ & điểm chấm trực tiếp -->
+                    <div v-if="answeredCount > 0 && !quizStudyMode"
+                         id="quiz-score-banner"
+                         class="card quiz-score-card"
+                         :class="(answeredCount === currentQuiz.length ? quizScore.percentage : quizScore.livePercentage) >= 80 ? 'score-high' : ((answeredCount === currentQuiz.length ? quizScore.percentage : quizScore.livePercentage) >= 50 ? 'score-mid' : 'score-low')">
                         <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
                             <div>
-                                <div class="quiz-score-title">Kết quả làm bài</div>
-                                <div class="quiz-score-value">{{ quizScore.correct }} / {{ quizScore.total }} câu đúng ({{ quizScore.percentage }}%)</div>
+                                <div class="quiz-score-title">
+                                    {{ answeredCount === currentQuiz.length ? 'Hoàn thành bài trắc nghiệm' : `Tiến độ chấm trực tiếp (${quizScore.answered}/${quizScore.total} câu)` }}
+                                </div>
+                                <div class="quiz-score-value">
+                                    Đúng {{ quizScore.correct }} / {{ quizScore.answered }} câu ({{ answeredCount === currentQuiz.length ? quizScore.percentage : quizScore.livePercentage }}%)
+                                </div>
                                 <div v-if="quizScore.attentionCount > 0" class="quiz-score-sub">
-                                    Có {{ quizScore.attentionCount }} câu có khung lưu ý nổi bật bên dưới để bạn xem kỹ lại.
+                                    Có {{ quizScore.attentionCount }} câu có khung lưu ý nổi bật trong danh sách này.
                                 </div>
                             </div>
                             <button @click="resetQuiz" class="btn-secondary" style="width: auto; padding: 8px 14px; font-size: 13px; white-space: nowrap;">
@@ -244,6 +251,11 @@
                             <div class="quiz-meta-left">
                                 <span class="quiz-num-pill">Câu {{ q.number || (index + 1) }}</span>
                                 <span v-if="quizScope !== 'chapter'" class="quiz-ch-pill">Chương {{ q.chapter }}</span>
+                                <span v-if="isQuestionAnswered(index) && !quizStudyMode"
+                                      class="quiz-status-pill"
+                                      :class="userAnswers[index] === q.correctIndex ? 'correct' : 'wrong'">
+                                    {{ userAnswers[index] === q.correctIndex ? '✓ Đúng' : '✕ Sai' }}
+                                </span>
                             </div>
                             <div class="quiz-meta-right">
                                 <span v-if="q.isKeyQuestion" class="quiz-badge-key">
@@ -257,7 +269,7 @@
 
                         <h4 class="quiz-question-title">{{ q.question }}</h4>
 
-                        <div v-if="q.note && !showAnswersAndNotes" class="quiz-attention-teaser">
+                        <div v-if="q.note && !showQuestionFeedback(index)" class="quiz-attention-teaser">
                             <i class="fa-solid fa-lightbulb"></i>
                             <span>Câu dễ gây nhầm lẫn — đọc kỹ giới hạn phân đoạn và câu chữ trước khi chọn.</span>
                         </div>
@@ -271,15 +283,15 @@
                                        :name="'q'+index"
                                        :value="optIndex"
                                        :checked="userAnswers[index] === optIndex"
-                                       :disabled="quizSubmitted || quizStudyMode"
+                                       :disabled="quizStudyMode || isQuestionAnswered(index)"
                                        @change="selectQuizOption(index, optIndex)"
                                        style="display: none;">
                                 <div class="quiz-option-row">
                                     <div class="quiz-option-icon">
-                                        <i class="fa-regular fa-circle" v-if="userAnswers[index] !== optIndex && (!showAnswersAndNotes || optIndex !== q.correctIndex)"></i>
-                                        <i class="fa-solid fa-circle-check" v-if="showAnswersAndNotes && optIndex === q.correctIndex" style="color: #15803d;"></i>
-                                        <i class="fa-solid fa-circle-xmark" v-if="showAnswersAndNotes && userAnswers[index] === optIndex && optIndex !== q.correctIndex" style="color: #dc2626;"></i>
-                                        <i class="fa-solid fa-circle-dot" v-if="userAnswers[index] === optIndex && !showAnswersAndNotes" style="color: #2563eb;"></i>
+                                        <i class="fa-regular fa-circle" v-if="userAnswers[index] !== optIndex && (!showQuestionFeedback(index) || optIndex !== q.correctIndex)"></i>
+                                        <i class="fa-solid fa-circle-check" v-if="showQuestionFeedback(index) && optIndex === q.correctIndex" style="color: #16a34a;"></i>
+                                        <i class="fa-solid fa-circle-xmark" v-if="showQuestionFeedback(index) && userAnswers[index] === optIndex && optIndex !== q.correctIndex" style="color: #dc2626;"></i>
+                                        <i class="fa-solid fa-circle-dot" v-if="userAnswers[index] === optIndex && !showQuestionFeedback(index)" style="color: #2563eb;"></i>
                                     </div>
                                     <span class="quiz-opt-letter">{{ ['A', 'B', 'C', 'D'][optIndex] || (optIndex + 1) }}</span>
                                     <span class="quiz-opt-text">{{ opt }}</span>
@@ -287,7 +299,7 @@
                             </label>
                         </div>
 
-                        <div v-if="showAnswersAndNotes" class="quiz-feedback-wrap">
+                        <div v-if="showQuestionFeedback(index)" class="quiz-feedback-wrap">
                             <div class="quiz-explanation">
                                 <div class="quiz-explanation-head">
                                     <strong>💡 Giải thích</strong>
@@ -306,20 +318,24 @@
                         </div>
                     </div>
 
-                    <div v-if="quizValidationError" class="quiz-validation-banner">
-                        <i class="fa-solid fa-circle-exclamation"></i>
-                        <span>{{ quizValidationError }}</span>
-                    </div>
-
                     <div v-if="quizStudyMode" class="card" style="text-align: center; background: #eff6ff; border-color: #bfdbfe;">
                         <p style="font-size: 13px; color: #1e40af; font-weight: 600; margin-bottom: 10px;">
                             Đang bật chế độ ôn tập (hiển thị sẵn đáp án và ghi chú lưu ý).
                         </p>
                         <button @click="toggleStudyMode" class="btn-primary">Chuyển sang làm bài kiểm tra</button>
                     </div>
-                    <div v-else style="display: grid; gap: 10px; margin-bottom: 16px;" :style="quizSubmitted ? 'grid-template-columns: 1fr 1fr;' : 'grid-template-columns: 1fr;'">
-                        <button v-if="quizSubmitted" @click="resetQuiz" class="btn-secondary">Làm lại</button>
-                        <button @click="submitQuiz" class="btn-primary" :disabled="quizSubmitted" :style="quizSubmitted ? 'opacity: 0.5;' : ''">Nộp bài</button>
+                    <div v-else-if="answeredCount === 0" class="quiz-hint-footer">
+                        <i class="fa-solid fa-hand-pointer"></i>
+                        <span>Chọn đáp án ở từng câu để hệ thống chấm đúng/sai ngay lập tức.</span>
+                    </div>
+                    <div v-else class="grid-2" style="margin-bottom: 16px;">
+                        <button @click="resetQuiz" class="btn-secondary">Làm lại</button>
+                        <button v-if="answeredCount < currentQuiz.length" @click="scrollToNextUnanswered" class="btn-primary">
+                            Câu chưa làm ({{ currentQuiz.length - answeredCount }})
+                        </button>
+                        <button v-else @click="scrollToScoreBanner" class="btn-primary">
+                            Xem kết quả ({{ quizScore.correct }}/{{ quizScore.total }})
+                        </button>
                     </div>
                 </div>
             </div>
