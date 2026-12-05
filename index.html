@@ -149,61 +149,177 @@
             </div>
 
             <!-- TAB 3: TRẮC NGHIỆM -->
-            <div v-if="currentTab === 'quiz'">
-                <!-- Nếu chưa chọn phân đoạn -->
-                <div v-if="!passageLoaded" class="card" style="text-align: center; padding: 32px 16px;">
-                    <i class="fa-solid fa-arrow-pointer text-4xl text-gray-300 mb-3 block" style="font-size: 32px;"></i>
-                    <p style="font-weight: 600; color: #64748b;">Vui lòng tải một phân đoạn Kinh Thánh bên tab Nghiên cứu trước.</p>
+            <div v-if="currentTab === 'quiz'" style="padding-bottom: 16px;">
+                <!-- Bảng điều khiển & bộ lọc trắc nghiệm -->
+                <div class="card">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px;">
+                        <div class="card-title" style="margin-bottom: 0;">Trắc nghiệm Kinh Thánh</div>
+                        <button v-if="currentQuizBook?.code !== 'ro'" @click="openBookQuiz('ro', 'all')" class="quiz-quick-btn">
+                            <i class="fa-solid fa-bolt"></i> Đề Rô-ma (48 câu)
+                        </button>
+                    </div>
+
+                    <div :class="quizScope === 'chapter' ? 'grid-2' : 'form-group'" style="margin-bottom: 10px;">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label class="form-label">Sách</label>
+                            <select v-model="selectedBookId" @change="onQuizBookChange" class="form-select">
+                                <optgroup label="Cựu Ước (39 Sách)">
+                                    <option v-for="book in otBooks" :key="book.id" :value="book.id">{{ book.name }}</option>
+                                </optgroup>
+                                <optgroup label="Tân Ước (27 Sách)">
+                                    <option v-for="book in ntBooks" :key="book.id" :value="book.id">{{ book.name }}</option>
+                                </optgroup>
+                            </select>
+                        </div>
+                        <div v-if="quizScope === 'chapter'" class="form-group" style="margin-bottom: 0;">
+                            <label class="form-label">Chương</label>
+                            <select v-model="selectedChapter" @change="onQuizChapterChange" class="form-select">
+                                <option v-for="n in currentBookChapters" :key="n" :value="n">Chương {{ n }}</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div v-if="totalQuizCount > 0">
+                        <div class="quiz-scope-tabs">
+                            <button @click="setQuizScope('chapter')" class="quiz-scope-pill" :class="{ active: quizScope === 'chapter' }">
+                                Chương {{ selectedChapter }} ({{ chapterQuizCount }})
+                            </button>
+                            <button @click="setQuizScope('all')" class="quiz-scope-pill" :class="{ active: quizScope === 'all' }">
+                                Cả sách ({{ totalQuizCount }})
+                            </button>
+                            <button v-if="attentionQuizCount > 0" @click="setQuizScope('attention')" class="quiz-scope-pill quiz-scope-pill-warn" :class="{ active: quizScope === 'attention' }">
+                                <i class="fa-solid fa-triangle-exclamation"></i> Cần lưu ý ({{ attentionQuizCount }})
+                            </button>
+                        </div>
+
+                        <button @click="toggleStudyMode" class="quiz-study-toggle" :class="{ active: quizStudyMode }">
+                            <span>
+                                <i class="fa-solid" :class="quizStudyMode ? 'fa-eye' : 'fa-book-open'"></i>
+                                Chế độ ôn tập (Hiện sẵn đáp án &amp; lưu ý)
+                            </span>
+                            <span class="quiz-toggle-pill">{{ quizStudyMode ? 'ĐANG BẬT' : 'TẮT' }}</span>
+                        </button>
+                    </div>
                 </div>
 
-                <!-- Nếu đã chọn phân đoạn -->
-                <div v-else>
-                    <div class="card" style="margin-bottom: 12px;">
-                        <h3 style="font-size: 16px; font-weight: 700; color: #1e293b;">
-                            <span>Trắc nghiệm: {{ currentReference.split(':')[0] }}</span>
-                        </h3>
+                <!-- Đang tải -->
+                <div v-if="quizLoading" class="card" style="text-align: center; padding: 32px 16px;">
+                    <div class="spinner" style="margin: 0 auto 12px auto; width: 30px; height: 30px; border-width: 3px;"></div>
+                    <p style="color: #64748b; font-weight: 600;">Đang tải bộ câu hỏi...</p>
+                </div>
+
+                <!-- Thông báo chưa có dữ liệu -->
+                <div v-else-if="quizMessage" class="card" style="text-align: center; padding: 32px 16px;">
+                    <i class="fa-solid fa-person-digging text-4xl mb-3 block" style="color: #cbd5e1; font-size: 32px;"></i>
+                    <p style="font-weight: 600; color: #64748b; margin-bottom: 12px;">{{ quizMessage }}</p>
+                    <button v-if="currentQuizBook?.code !== 'ro'" @click="openBookQuiz('ro', 'all')" class="btn-primary" style="width: auto; padding: 10px 18px; font-size: 14px;">
+                        Mở bộ đề Thư Rô-ma (48 câu)
+                    </button>
+                </div>
+
+                <!-- Danh sách câu hỏi -->
+                <div v-else-if="currentQuiz && currentQuiz.length > 0">
+                    <!-- Tổng kết điểm sau khi nộp bài -->
+                    <div v-if="quizSubmitted" id="quiz-score-banner" class="card quiz-score-card" :class="quizScore.percentage >= 80 ? 'score-high' : (quizScore.percentage >= 50 ? 'score-mid' : 'score-low')">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+                            <div>
+                                <div class="quiz-score-title">Kết quả làm bài</div>
+                                <div class="quiz-score-value">{{ quizScore.correct }} / {{ quizScore.total }} câu đúng ({{ quizScore.percentage }}%)</div>
+                                <div v-if="quizScore.attentionCount > 0" class="quiz-score-sub">
+                                    Có {{ quizScore.attentionCount }} câu có khung lưu ý nổi bật bên dưới để bạn xem kỹ lại.
+                                </div>
+                            </div>
+                            <button @click="resetQuiz" class="btn-secondary" style="width: auto; padding: 8px 14px; font-size: 13px; white-space: nowrap;">
+                                Làm lại
+                            </button>
+                        </div>
                     </div>
 
-                    <div v-if="quizLoading" class="card" style="text-align: center; padding: 32px 16px;">
-                        <div class="spinner" style="margin: 0 auto 12px auto; width: 30px; height: 30px; border-width: 3px;"></div>
-                        <p style="color: #64748b; font-weight: 600;">Đang tải bộ câu hỏi...</p>
-                    </div>
-                    
-                    <div v-else-if="quizMessage" class="card" style="text-align: center; padding: 32px 16px;">
-                        <i class="fa-solid fa-person-digging text-4xl mb-3 block" style="color: #cbd5e1; font-size: 32px;"></i>
-                        <p style="font-weight: 600; color: #64748b;">{{ quizMessage }}</p>
-                    </div>
+                    <div class="card quiz-card"
+                         v-for="(q, index) in currentQuiz"
+                         :key="`${selectedBookId}-${quizScope}-${q.chapter}-${q.number || index}`"
+                         :id="'quiz-q-' + index"
+                         :class="{ 'quiz-card-attention': Boolean(q.note) }">
+                        <div class="quiz-card-meta">
+                            <div class="quiz-meta-left">
+                                <span class="quiz-num-pill">Câu {{ q.number || (index + 1) }}</span>
+                                <span v-if="quizScope !== 'chapter'" class="quiz-ch-pill">Chương {{ q.chapter }}</span>
+                            </div>
+                            <div class="quiz-meta-right">
+                                <span v-if="q.isKeyQuestion" class="quiz-badge-key">
+                                    <i class="fa-solid fa-star"></i> Trọng tâm
+                                </span>
+                                <span v-if="q.note" class="quiz-badge-attention">
+                                    <i class="fa-solid fa-triangle-exclamation"></i> Cần lưu ý
+                                </span>
+                            </div>
+                        </div>
 
-                    <div v-else-if="currentQuiz && currentQuiz.length > 0">
-                        <div class="card" v-for="(q, index) in currentQuiz" :key="index">
-                            <h4 style="font-weight: 700; font-size: 15px; margin-bottom: 12px; color: #1e293b; line-height: 1.5;">
-                                Câu {{ index + 1 }}: {{ q.question }}
-                            </h4>
-                            <div style="display: flex; flex-direction: column; gap: 8px;">
-                                <label v-for="(opt, optIndex) in q.options" :key="optIndex" 
-                                       style="padding: 12px; border: 1.5px solid #cbd5e1; border-radius: 12px; cursor: pointer; transition: all 0.2s;"
-                                       :style="getOptionStyle(index, optIndex, q.correctIndex)">
-                                    <input type="radio" :name="'q'+index" :value="optIndex" v-model="userAnswers[index]" :disabled="quizSubmitted" style="display: none;">
-                                    <div style="display: flex; align-items: flex-start; gap: 8px;">
-                                        <div style="margin-top: 2px;">
-                                            <i class="fa-regular fa-circle" v-if="userAnswers[index] !== optIndex && (!quizSubmitted || (quizSubmitted && optIndex !== q.correctIndex))"></i>
-                                            <i class="fa-solid fa-circle-check" v-if="quizSubmitted && optIndex === q.correctIndex" style="color: #15803d;"></i>
-                                            <i class="fa-solid fa-circle-xmark" v-if="quizSubmitted && userAnswers[index] === optIndex && optIndex !== q.correctIndex" style="color: #dc2626;"></i>
-                                            <i class="fa-solid fa-circle-dot" v-if="userAnswers[index] === optIndex && !quizSubmitted" style="color: #2563eb;"></i>
-                                        </div>
-                                        <span style="font-size: 15px;">{{ opt }}</span>
+                        <h4 class="quiz-question-title">{{ q.question }}</h4>
+
+                        <div v-if="q.note && !showAnswersAndNotes" class="quiz-attention-teaser">
+                            <i class="fa-solid fa-lightbulb"></i>
+                            <span>Câu dễ gây nhầm lẫn — đọc kỹ giới hạn phân đoạn và câu chữ trước khi chọn.</span>
+                        </div>
+
+                        <div class="quiz-options-list">
+                            <label v-for="(opt, optIndex) in q.options"
+                                   :key="optIndex"
+                                   class="quiz-option"
+                                   :class="getOptionClasses(index, optIndex, q.correctIndex)">
+                                <input type="radio"
+                                       :name="'q'+index"
+                                       :value="optIndex"
+                                       :checked="userAnswers[index] === optIndex"
+                                       :disabled="quizSubmitted || quizStudyMode"
+                                       @change="selectQuizOption(index, optIndex)"
+                                       style="display: none;">
+                                <div class="quiz-option-row">
+                                    <div class="quiz-option-icon">
+                                        <i class="fa-regular fa-circle" v-if="userAnswers[index] !== optIndex && (!showAnswersAndNotes || optIndex !== q.correctIndex)"></i>
+                                        <i class="fa-solid fa-circle-check" v-if="showAnswersAndNotes && optIndex === q.correctIndex" style="color: #15803d;"></i>
+                                        <i class="fa-solid fa-circle-xmark" v-if="showAnswersAndNotes && userAnswers[index] === optIndex && optIndex !== q.correctIndex" style="color: #dc2626;"></i>
+                                        <i class="fa-solid fa-circle-dot" v-if="userAnswers[index] === optIndex && !showAnswersAndNotes" style="color: #2563eb;"></i>
                                     </div>
-                                </label>
-                            </div>
-                            <div v-if="quizSubmitted" style="margin-top: 16px; padding: 12px; background-color: #f8fafc; border-radius: 8px; border-left: 4px solid #2563eb; font-size: 14px; color: #334155; line-height: 1.6;">
-                                <strong style="color: #1e293b;">💡 Giải thích:</strong> {{ q.explanation }}
-                            </div>
+                                    <span class="quiz-opt-letter">{{ ['A', 'B', 'C', 'D'][optIndex] || (optIndex + 1) }}</span>
+                                    <span class="quiz-opt-text">{{ opt }}</span>
+                                </div>
+                            </label>
                         </div>
 
-                        <div style="display: grid; gap: 10px; margin-bottom: 16px;" :style="quizSubmitted ? 'grid-template-columns: 1fr 1fr;' : 'grid-template-columns: 1fr;'">
-                            <button v-if="quizSubmitted" @click="resetQuiz" class="btn-secondary">Làm lại</button>
-                            <button @click="submitQuiz" class="btn-primary" :disabled="quizSubmitted" :style="quizSubmitted ? 'opacity: 0.5;' : ''">Nộp bài</button>
+                        <div v-if="showAnswersAndNotes" class="quiz-feedback-wrap">
+                            <div class="quiz-explanation">
+                                <div class="quiz-explanation-head">
+                                    <strong>💡 Giải thích</strong>
+                                    <span v-if="q.reference" class="quiz-ref-pill">📖 {{ q.reference }}</span>
+                                </div>
+                                <div>{{ q.explanation }}</div>
+                            </div>
+
+                            <div v-if="q.note" class="quiz-note-box">
+                                <div class="quiz-note-head">
+                                    <i class="fa-solid fa-triangle-exclamation"></i>
+                                    <span>Điểm cần lưu ý</span>
+                                </div>
+                                <p class="quiz-note-text">{{ q.note }}</p>
+                            </div>
                         </div>
+                    </div>
+
+                    <div v-if="quizValidationError" class="quiz-validation-banner">
+                        <i class="fa-solid fa-circle-exclamation"></i>
+                        <span>{{ quizValidationError }}</span>
+                    </div>
+
+                    <div v-if="quizStudyMode" class="card" style="text-align: center; background: #eff6ff; border-color: #bfdbfe;">
+                        <p style="font-size: 13px; color: #1e40af; font-weight: 600; margin-bottom: 10px;">
+                            Đang bật chế độ ôn tập (hiển thị sẵn đáp án và ghi chú lưu ý).
+                        </p>
+                        <button @click="toggleStudyMode" class="btn-primary">Chuyển sang làm bài kiểm tra</button>
+                    </div>
+                    <div v-else style="display: grid; gap: 10px; margin-bottom: 16px;" :style="quizSubmitted ? 'grid-template-columns: 1fr 1fr;' : 'grid-template-columns: 1fr;'">
+                        <button v-if="quizSubmitted" @click="resetQuiz" class="btn-secondary">Làm lại</button>
+                        <button @click="submitQuiz" class="btn-primary" :disabled="quizSubmitted" :style="quizSubmitted ? 'opacity: 0.5;' : ''">Nộp bài</button>
                     </div>
                 </div>
             </div>
@@ -243,5 +359,3 @@
     <script src="app.js"></script>
 </body>
 </html>
-
-```

@@ -50,7 +50,10 @@ createApp({
             userAnswers: {},
             quizSubmitted: false,
             quizLoading: false,
-            quizMessage: ''
+            quizMessage: '',
+            quizScope: 'chapter', // 'chapter' | 'all' | 'attention'
+            quizStudyMode: false,
+            quizValidationError: ''
         }
     },
     computed: {
@@ -67,6 +70,50 @@ createApp({
             const valid = [];
             for(let i = this.startVerse; i <= this.currentChapterVerses; i++) valid.push(i);
             return valid;
+        },
+        currentQuizBook() {
+            return this.books.find(b => b.id === this.selectedBookId) || null;
+        },
+        allBookQuestions() {
+            if (!this.quizData) return [];
+            const list = [];
+            if (this.quizData.questions && Array.isArray(this.quizData.questions)) {
+                this.quizData.questions.forEach(q => {
+                    list.push(this.normalizeQuizQuestion(q, q.chapter));
+                });
+            } else {
+                const chapterKeys = Object.keys(this.quizData).sort((a, b) => Number(a) - Number(b));
+                chapterKeys.forEach(chKey => {
+                    const items = this.quizData[chKey];
+                    if (Array.isArray(items)) {
+                        items.forEach(q => list.push(this.normalizeQuizQuestion(q, chKey)));
+                    }
+                });
+            }
+            return list;
+        },
+        totalQuizCount() {
+            return this.allBookQuestions.length;
+        },
+        attentionQuizCount() {
+            return this.allBookQuestions.filter(q => Boolean(q.note)).length;
+        },
+        chapterQuizCount() {
+            return this.allBookQuestions.filter(q => String(q.chapter) === String(this.selectedChapter)).length;
+        },
+        showAnswersAndNotes() {
+            return this.quizSubmitted || this.quizStudyMode;
+        },
+        quizScore() {
+            const total = this.currentQuiz.length;
+            let correct = 0;
+            let attentionCount = 0;
+            this.currentQuiz.forEach((q, idx) => {
+                if (this.userAnswers[idx] === q.correctIndex) correct++;
+                if (q.note) attentionCount++;
+            });
+            const percentage = total > 0 ? Math.round((correct / total) * 100) : 0;
+            return { correct, total, percentage, attentionCount };
         }
     },
     mounted() {
@@ -87,12 +134,23 @@ createApp({
             }
             await this.fetchBibleData();
         },
+        async fetchJsonWithFallback(relativePath, fallbackUrl, fetchOptions = {}) {
+            if (window.location.protocol.startsWith('http')) {
+                const res = await fetch(relativePath, fetchOptions);
+                if (res.ok) return await res.json();
+                if (res.status === 404) throw new Error('Not found');
+            }
+            const fallbackRes = await fetch(fallbackUrl, fetchOptions);
+            if (!fallbackRes.ok) throw new Error('Network error');
+            return await fallbackRes.json();
+        },
         async fetchBibleData() {
             this.isLoading = true; this.loadError = false;
             try {
-                const response = await fetch('https://raw.githubusercontent.com/ChiDucVo/kinh-thanh-data/main/BTT1925_HTTLVN_Chuan.json');
-                if (!response.ok) throw new Error('Network error');
-                const data = await response.json();
+                const data = await this.fetchJsonWithFallback(
+                    './BTT1925_HTTLVN_Chuan.json',
+                    'https://raw.githubusercontent.com/ChiDucVo/kinh-thanh-data/main/BTT1925_HTTLVN_Chuan.json'
+                );
                 try { localStorage.setItem('BTT1925_DATA', JSON.stringify(data)); } catch (err) {}
                 this.setupBible(data);
                 this.isLoading = false;
@@ -111,7 +169,7 @@ createApp({
         onBookChange() { 
             this.selectedChapter = 1; this.startVerse = 1; this.endVerse = 1; 
             this.passageLoaded = false; this.activeVerseKey = null; 
-            if (this.currentTab === 'quiz') this.loadChapterQuiz(); 
+            if (this.currentTab === 'quiz') this.fetchQuizData(); 
         },
         onStartVerseChange() { 
             if (this.endVerse < this.startVerse) this.endVerse = this.startVerse; 
@@ -148,8 +206,9 @@ createApp({
             this.passageLoaded = true;
             
             // Xóa bảng kết quả chấm cũ, GIỮ NGUYÊN nội dung người dùng đã gõ bên Tab Học Thuộc
-            this.checkResult = null; 
-            
+            this.checkResult = null;
+            this.quizScope = 'chapter';
+
             this.activeVerseKey = null;
         },
 
@@ -253,9 +312,37 @@ createApp({
         },
 
         // ---- HỆ THỐNG TRẮC NGHIỆM ----
+        normalizeQuizQuestion(q, chapter) {
+            let correctIdx = 0;
+            let opts = [];
+
+            if (q.options && q.options.length > 0) {
+                if (typeof q.options[0] === 'object') {
+                    correctIdx = q.options.findIndex(opt => opt.key === q.correct_answer);
+                    opts = q.options.map(opt => opt.text);
+                } else {
+                    correctIdx = q.correctIndex !== undefined ? q.correctIndex : 0;
+                    opts = q.options;
+                }
+            }
+
+            return {
+                chapter: Number(chapter),
+                number: q.number || null,
+                question: q.question,
+                options: opts,
+                correctIndex: correctIdx !== -1 ? correctIdx : 0,
+                reference: q.reference || '',
+                isKeyQuestion: Boolean(q.isKeyQuestion),
+                explanation: q.explanation || '',
+                note: q.note || ''
+            };
+        },
+
         async fetchQuizData() {
             const book = this.books.find(b => b.id === this.selectedBookId);
-            // Nếu đã tải file của sách này rồi thì không tải lại để tiết kiệm mạng
+            if (!book) return;
+
             if (this.currentQuizBookId === book.id && this.quizData) {
                 this.loadChapterQuiz();
                 return;
@@ -263,18 +350,22 @@ createApp({
 
             this.quizLoading = true;
             this.quizMessage = '';
+            this.quizValidationError = '';
             this.currentQuiz = [];
             this.userAnswers = {};
             this.quizSubmitted = false;
 
             try {
-                // Gọi file JSON tương ứng với mã sách (vd: quizzes/sa.json)
-                const url = `https://raw.githubusercontent.com/ChiDucVo/kinh-thanh-data/main/quizzes/${book.code}.json`;
-                const res = await fetch(url, { cache: 'no-store' }); // Bỏ qua cache để luôn cập nhật câu hỏi mới
-                if (!res.ok) throw new Error('Not found');
-                
-                this.quizData = await res.json();
+                const data = await this.fetchJsonWithFallback(
+                    `./quizzes/${book.code}.json`,
+                    `https://raw.githubusercontent.com/ChiDucVo/kinh-thanh-data/main/quizzes/${book.code}.json`,
+                    { cache: 'no-store' }
+                );
+                this.quizData = data;
                 this.currentQuizBookId = book.id;
+                if (this.quizScope === 'attention' && this.attentionQuizCount === 0) {
+                    this.quizScope = 'chapter';
+                }
                 this.loadChapterQuiz();
             } catch (e) {
                 this.quizData = null;
@@ -284,90 +375,134 @@ createApp({
                 this.quizLoading = false;
             }
         },
-        
+
         loadChapterQuiz() {
             this.userAnswers = {};
             this.quizSubmitted = false;
-            this.quizMessage = ''; 
-            
-            let chapterData = [];
-            
-            try {
-                if (this.quizData) {
-                    if (this.quizData.questions && Array.isArray(this.quizData.questions)) {
-                        // Ép kiểu chuỗi để lọc chuẩn xác chương
-                        let rawQuestions = this.quizData.questions.filter(q => String(q.chapter) === String(this.selectedChapter));
-                        
-                        chapterData = rawQuestions.map(q => {
-                            let correctIdx = 0;
-                            let opts = [];
-                            
-                            // Lọc linh hoạt nếu options là object (có key/text) hoặc chỉ là chữ bình thường
-                            if (q.options && q.options.length > 0) {
-                                if (typeof q.options[0] === 'object') {
-                                    correctIdx = q.options.findIndex(opt => opt.key === q.correct_answer);
-                                    opts = q.options.map(opt => opt.text);
-                                } else {
-                                    correctIdx = q.correctIndex !== undefined ? q.correctIndex : 0;
-                                    opts = q.options;
-                                }
-                            }
-                            
-                            return {
-                                question: q.question,
-                                options: opts,
-                                correctIndex: correctIdx !== -1 ? correctIdx : 0,
-                                explanation: q.explanation || ""
-                            };
-                        });
-                    } else {
-                        chapterData = this.quizData[this.selectedChapter] || [];
-                    }
-                }
-            } catch (err) {
-                console.error("Lỗi xử lý JSON:", err);
-                chapterData = [];
+            this.quizValidationError = '';
+            this.quizMessage = '';
+
+            if (!this.quizData || this.allBookQuestions.length === 0) {
+                this.currentQuiz = [];
+                this.quizMessage = 'Bộ câu hỏi cho sách này đang được biên soạn. Vui lòng quay lại sau!';
+                return;
             }
 
-            // Kiểm tra hiển thị
-            if (chapterData && chapterData.length > 0) {
-                this.currentQuiz = chapterData;
+            let filtered = [];
+            if (this.quizScope === 'all') {
+                filtered = this.allBookQuestions;
+            } else if (this.quizScope === 'attention') {
+                filtered = this.allBookQuestions.filter(q => Boolean(q.note));
+            } else {
+                filtered = this.allBookQuestions.filter(q => String(q.chapter) === String(this.selectedChapter));
+            }
+
+            if (filtered.length > 0) {
+                this.currentQuiz = filtered;
                 this.quizMessage = '';
             } else {
                 this.currentQuiz = [];
-                this.quizMessage = `Chưa có câu hỏi trắc nghiệm cho chương ${this.selectedChapter}.`;
+                this.quizMessage = this.quizScope === 'attention'
+                    ? 'Chưa có câu cần lưu ý trong sách này.'
+                    : `Chưa có câu hỏi trắc nghiệm cho chương ${this.selectedChapter}.`;
             }
         },
-        
-        getOptionStyle(qIndex, optIndex, correctIndex) {
-            if (!this.quizSubmitted) {
-                return this.userAnswers[qIndex] === optIndex 
-                    ? 'border-color: #2563eb; background-color: #eff6ff;' 
-                    : 'background-color: #fff;';
+
+        setQuizScope(scope) {
+            this.quizScope = scope;
+            this.loadChapterQuiz();
+        },
+
+        onQuizBookChange() {
+            this.selectedChapter = 1;
+            this.startVerse = 1;
+            this.endVerse = 1;
+            this.passageLoaded = false;
+            this.activeVerseKey = null;
+            this.quizScope = 'chapter';
+            this.fetchQuizData();
+        },
+
+        onQuizChapterChange() {
+            this.startVerse = 1;
+            this.endVerse = 1;
+            this.passageLoaded = false;
+            this.activeVerseKey = null;
+            this.quizScope = 'chapter';
+            this.loadChapterQuiz();
+        },
+
+        openBookQuiz(bookCode, scope = 'all') {
+            const targetBook = this.books.find(b => b.code === bookCode);
+            if (!targetBook) return;
+            this.selectedBookId = targetBook.id;
+            this.selectedChapter = 1;
+            this.startVerse = 1;
+            this.endVerse = 1;
+            this.passageLoaded = false;
+            this.activeVerseKey = null;
+            this.quizScope = scope;
+            this.fetchQuizData();
+        },
+
+        toggleStudyMode() {
+            this.quizStudyMode = !this.quizStudyMode;
+            this.quizValidationError = '';
+        },
+
+        selectQuizOption(qIndex, optIndex) {
+            if (this.quizSubmitted) return;
+            this.userAnswers[qIndex] = optIndex;
+            if (this.quizValidationError && Object.keys(this.userAnswers).length === this.currentQuiz.length) {
+                this.quizValidationError = '';
+            }
+        },
+
+        getOptionClasses(qIndex, optIndex, correctIndex) {
+            const isSelected = this.userAnswers[qIndex] === optIndex;
+            if (!this.showAnswersAndNotes) {
+                return isSelected ? 'quiz-opt-selected' : '';
             }
             if (optIndex === correctIndex) {
-                return 'border-color: #22c55e; background-color: #f0fdf4; font-weight: 600;'; // Xanh lá
+                return 'quiz-opt-correct';
             }
-            if (this.userAnswers[qIndex] === optIndex && optIndex !== correctIndex) {
-                return 'border-color: #ef4444; background-color: #fef2f2;'; // Đỏ
+            if (isSelected && optIndex !== correctIndex) {
+                return 'quiz-opt-wrong';
             }
-            return 'background-color: #fff; opacity: 0.5;';
+            return 'quiz-opt-muted';
         },
-        
+
         submitQuiz() {
-            // Kiểm tra xem đã làm hết câu hỏi chưa
-            const totalQuestions = this.currentQuiz.length;
-            const answeredQuestions = Object.keys(this.userAnswers).length;
-            if (answeredQuestions < totalQuestions) {
-                alert(`Bạn còn ${totalQuestions - answeredQuestions} câu chưa chọn đáp án!`);
+            const unanswered = [];
+            this.currentQuiz.forEach((q, idx) => {
+                if (this.userAnswers[idx] === undefined) {
+                    unanswered.push({ idx, label: q.number || (idx + 1) });
+                }
+            });
+
+            if (unanswered.length > 0) {
+                const previewLabels = unanswered.slice(0, 5).map(u => u.label).join(', ');
+                const suffix = unanswered.length > 5 ? '...' : '';
+                this.quizValidationError = `Bạn còn ${unanswered.length} câu chưa chọn đáp án (Câu ${previewLabels}${suffix}).`;
+                this.$nextTick(() => {
+                    const target = document.getElementById(`quiz-q-${unanswered[0].idx}`);
+                    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                });
                 return;
             }
+
+            this.quizValidationError = '';
             this.quizSubmitted = true;
+            this.$nextTick(() => {
+                const banner = document.getElementById('quiz-score-banner');
+                if (banner) banner.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            });
         },
-        
+
         resetQuiz() {
             this.userAnswers = {};
             this.quizSubmitted = false;
+            this.quizValidationError = '';
         }
     }
 }).mount('#app');
